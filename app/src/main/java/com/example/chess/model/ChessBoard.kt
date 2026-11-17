@@ -3,6 +3,8 @@ package com.example.chess.model
 import kotlin.math.abs
 import kotlin.math.sign
 
+data class MoveHint(val row: Int, val col: Int, val capture: Boolean)
+
 data class Cell(
     val row: Int,
     val col: Int,
@@ -88,20 +90,65 @@ class ChessBoard {
                     val isBlackPromotion = movingPiece.color == PieceColor.BLACK && toRow == 7
 
                     if (isWhitePromotion || isBlackPromotion) {
-                        grid[toRow][toCol].piece = ChessPiece(PieceType.QUEEN, movingPiece.color, true)
+                        // Запоминаем координаты пешки. Игра "встает на паузу"
+                        gameState.promotionTarget = Pair(toRow, toCol)
                     }
                 }
 
+                // --- УСТАНОВКА ЦЕЛИ EN PASSANT ---
+                if (movingPiece.type == PieceType.PAWN && kotlin.math.abs(toRow - fromRow) == 2) {
+                    val skippedRow = (fromRow + toRow) / 2
+                    gameState.enPassantTarget = Pair(skippedRow, toCol)
+                } else {
+                    gameState.enPassantTarget = null
+                }
+
                 movingPiece.hasMoved = true
-                gameState.switchTurn()
 
-                updateGameStatus()
-
+                // Передаем ход ТОЛЬКО если мы не ждем выбора фигуры от игрока
+                if (gameState.promotionTarget == null) {
+                    gameState.switchTurn()
+                    updateGameStatus()
+                }
                 return true
             }
         }
         return false
     }
+
+    // Функция применения выбора пользователя при превращении пешки
+    fun promotePawn(selectedType: PieceType) {
+        val target = gameState.promotionTarget ?: return
+        val row = target.first
+        val col = target.second
+        val pawn = grid[row][col].piece ?: return
+
+        grid[row][col].piece = ChessPiece(selectedType, pawn.color, true)
+
+        gameState.promotionTarget = null
+        gameState.switchTurn()
+        updateGameStatus()
+    }
+
+    fun moveHints(fromRow: Int, fromCol: Int): List<MoveHint> {
+        val piece = grid[fromRow][fromCol].piece ?: return emptyList()
+        if (piece.color != gameState.currentTurn || gameState.status != GameStatus.IN_PROGRESS) {
+            return emptyList()
+        }
+        val hints = ArrayList<MoveHint>()
+        for (toRow in 0..7) {
+            for (toCol in 0..7) {
+                if (!isValidMove(fromRow, fromCol, toRow, toCol) || !isMoveSafe(fromRow, fromCol, toRow, toCol)) {
+                    continue
+                }
+                val capture = grid[toRow][toCol].piece != null ||
+                    (piece.type == PieceType.PAWN && gameState.enPassantTarget == Pair(toRow, toCol))
+                hints.add(MoveHint(toRow, toCol, capture))
+            }
+        }
+        return hints
+    }
+
     private fun isValidMove(fromRow: Int, fromCol: Int, toRow: Int, toCol: Int): Boolean {
         val movingPiece = grid[fromRow][fromCol].piece ?: return false
         val targetPiece = grid[toRow][toCol].piece
@@ -152,7 +199,6 @@ class ChessBoard {
 
                 val isCapture = colDiff == 1 && (toRow - fromRow) == direction && targetPiece != null
 
-                // Взятие на проходе
                 val isEnPassant = colDiff == 1 && (toRow - fromRow) == direction && targetPiece == null &&
                         gameState.enPassantTarget?.first == toRow && gameState.enPassantTarget?.second == toCol
 
@@ -169,10 +215,9 @@ class ChessBoard {
         var currentRow = fromRow + rowStep
         var currentCol = fromCol + colStep
 
-        // Двигаемся шаг за шагом до конечной клетки (не включая её саму)
         while (currentRow != toRow || currentCol != toCol) {
             if (grid[currentRow][currentCol].piece != null) {
-                return false // На пути найдена фигура
+                return false
             }
             currentRow += rowStep
             currentCol += colStep
@@ -248,17 +293,15 @@ class ChessBoard {
         return false
     }
 
-    // Обновляем статус игры (Мат или Пат)
+    // Обновляем статус игры
     private fun updateGameStatus() {
         val hasMoves = hasLegalMoves(gameState.currentTurn)
         val inCheck = isKingInCheck(gameState.currentTurn)
 
         if (!hasMoves) {
             gameState.status = if (inCheck) {
-                // Если ходов нет и король под ударом — это Мат (победил предыдущий игрок)
                 if (gameState.currentTurn == PieceColor.WHITE) GameStatus.BLACK_WINS else GameStatus.WHITE_WINS
             } else {
-                // Если ходов нет, но шаха нет — это Пат (Ничья)
                 GameStatus.DRAW
             }
         }
